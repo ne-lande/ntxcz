@@ -1,0 +1,74 @@
+#cloud-config
+ssh_pwauth: no
+users:
+  - name: yc-user
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEK/2XMDXxaGrDTMiyS+8hcjHj17uZZDF8pByl26Qtny nelande.prod@gmail.com"
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - curl
+  - lib32gcc-s1
+  - python3
+
+write_files:
+  - path: /etc/systemd/system/zomboid.service
+    content: |
+      [Unit]
+      Description=Project Zomboid Dedicated Server
+      After=network.target
+
+      [Service]
+      Type=simple
+      User=pzserver
+      WorkingDirectory=/mnt/data/server
+      ExecStart=/mnt/data/server/start-server.sh -servername zomboid -adminpassword ${admin_password} -cachedir /mnt/data/saves
+      Restart=on-failure
+      RestartSec=30
+      StandardOutput=journal
+      StandardError=journal
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /usr/local/bin/pz-install-mods
+    permissions: '0755'
+    content: |
+      ${indent(6, pz_install_mods_script)}
+
+runcmd:
+  # Mount persistent data disk
+  - mkfs.ext4 -F /dev/disk/by-id/virtio-datadisk
+  - mkdir -p /mnt/data
+  - echo '/dev/disk/by-id/virtio-datadisk /mnt/data ext4 defaults 0 2' >> /etc/fstab
+  - mount /mnt/data
+
+  # Dedicated user for the server process
+  - useradd -m -s /bin/bash pzserver
+  - mkdir -p /mnt/data/server /mnt/data/saves /mnt/data/workshop
+  - chown -R pzserver:pzserver /mnt/data
+
+  # Install SteamCMD
+  - mkdir -p /home/pzserver/.steam/steamcmd
+  - curl -sqL "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz" | tar zxvf - -C /home/pzserver/.steam/steamcmd
+  - chown -R pzserver:pzserver /home/pzserver/.steam
+
+  # Download Project Zomboid Dedicated Server (AppID 380870) — 30 min timeout
+  - su -c 'timeout 1800 /home/pzserver/.steam/steamcmd/steamcmd.sh +force_install_dir /mnt/data/server +login anonymous +app_update 380870 validate +quit' pzserver
+
+  # First run: let the server generate its default config, then kill it
+  - su -c 'timeout -k 10 60 /mnt/data/server/start-server.sh -servername zomboid -adminpassword ${admin_password} -cachedir /mnt/data/saves || true' pzserver
+
+  # Download mods + symlink into <cachedir>/mods/ + patch the generated config
+  - |
+    if [ -n "${workshop_collection_id}" ]; then
+      sudo -u pzserver /usr/local/bin/pz-install-mods "${workshop_collection_id}"
+    fi
+
+  # Enable and start the server
+  - systemctl enable zomboid
+  - systemctl start zomboid

@@ -1,0 +1,2 @@
+admin_password         = "your_server_admin_password"
+workshop_collection_id = ""   # e.g. "2392652055" — leave empty to skip mod install
